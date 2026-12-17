@@ -22,6 +22,7 @@ namespace OpenQotd.Core.QotdSending.Sender
         public static async Task<bool> FetchGuildAndSendNextQotdAsync(Config config, Notices.Api.Notice? latestAvailableNotice)
         {
             DiscordGuild guild;
+            SendOperation.EnterStageBeforeMessage("fetch guild");
             try
             {
                 guild = await Program.Client.GetGuildAsync(config.GuildId);
@@ -53,6 +54,7 @@ namespace OpenQotd.Core.QotdSending.Sender
         /// <exception cref="QotdSendException"></exception>
         public static async Task SendRandomQotdAsync(DiscordGuild guild, Config config, Notices.Api.Notice? latestAvaliableNotice, bool applyAlterQuestionAfterSent=true)
         {
+            SendOperation.EnterStageBeforeMessage("pick random question");
             await SendQotdAsync(guild, config, await Helpers.GetRandomQotd(config), latestAvaliableNotice, applyAlterQuestionAfterSent);
         }
 
@@ -63,6 +65,7 @@ namespace OpenQotd.Core.QotdSending.Sender
         {
             // Fetch the config and update the last sent timestamp
             DateTime? previousLastSentTimestamp;
+            SendOperation.EnterStageBeforeMessage("save last sent timestamp");
             using (AppDbContext dbContext = new())
             {
                 Config? foundConfig = await dbContext.Configs
@@ -78,6 +81,7 @@ namespace OpenQotd.Core.QotdSending.Sender
 
                 await dbContext.SaveChangesAsync();
             }
+            SendOperation.MarkLastSentRecorded();
 
             SendQotdData sendQotdData = new()
             {
@@ -97,6 +101,7 @@ namespace OpenQotd.Core.QotdSending.Sender
             // If no question is available, try to send a preset if enabled and available
             if (config.EnableQotdAutomaticPresets)
             {
+                SendOperation.EnterStageBeforeMessage("fetch sent presets");
                 List<PresetSent> presetSents;
                 using (AppDbContext dbContext = new())
                 {
@@ -123,6 +128,7 @@ namespace OpenQotd.Core.QotdSending.Sender
             if (!d.config.EnableQotdUnavailableMessage)
                 return;
 
+            SendOperation.EnterStageBeforeMessage("fetch channel");
             DiscordChannel qotdChannel = await d.GetQotdChannelAsync();
             DiscordMessageBuilder messageBuilder = new();
 
@@ -133,6 +139,7 @@ namespace OpenQotd.Core.QotdSending.Sender
             Helpers.AddButtonsIfEnabled(d.config, question, messageBuilder);
 
             DiscordMessage sentMessage = null!;
+            SendOperation.EnterStageBeforeMessage("send message");
             await Core.Helpers.General.RetryOnRateLimitAsync(async () => sentMessage = await qotdChannel.SendMessageAsync(messageBuilder), 
                 "QotdSender.SendQotdPresetAsync SendMessageAsync");
             await SendNoticeIfAvailable(d);
@@ -143,6 +150,7 @@ namespace OpenQotd.Core.QotdSending.Sender
         /// <returns>Whether or not sending was successful</returns>
         private static async Task SendQotdPresetAsync(SendQotdData d, List<PresetSent> presetSents)
         {
+            SendOperation.EnterStageBeforeMessage("fetch channel");
             DiscordChannel qotdChannel = await d.GetQotdChannelAsync();
 
             int presetIndex = Helpers.GetRandomPreset(presetSents);
@@ -162,14 +170,17 @@ namespace OpenQotd.Core.QotdSending.Sender
 
             DiscordMessageBuilder messageBuilder = new();
             messageBuilder.AddEmbed(presetEmbed);
+            SendOperation.EnterStageBeforeMessage("fetch ping role");
             await Helpers.AddPingRoleIfEnabledAndExistent(d, messageBuilder);
 
             Helpers.AddButtonsIfEnabled(d.config, null, messageBuilder);
 
             DiscordMessage sentMessage = null!;
+            SendOperation.EnterStageBeforeMessage("send message");
             await Core.Helpers.General.RetryOnRateLimitAsync(async () => sentMessage = await qotdChannel.SendMessageAsync(messageBuilder), 
                 "QotdSender.SendQotdPresetAsync SendMessageAsync");
 
+            SendOperation.EnterStage("save sent preset");
             using (AppDbContext dbContext = new())
             {
                 Config? foundConfig = await dbContext.Configs
@@ -196,10 +207,12 @@ namespace OpenQotd.Core.QotdSending.Sender
         {
             DiscordMessageBuilder messageBuilder = new();
 
+            SendOperation.EnterStageBeforeMessage("fetch ping role");
             await Helpers.AddPingRoleIfEnabledAndExistent(d, messageBuilder); 
 
             Helpers.AddButtonsIfEnabled(d.config, question, messageBuilder);
 
+            SendOperation.EnterStageBeforeMessage("count questions");
             int acceptedQuestionsCount;
             int sentQuestionsCount;
             using (AppDbContext dbContext = new())
@@ -233,12 +246,16 @@ namespace OpenQotd.Core.QotdSending.Sender
                 qotdEmbed.WithThumbnail(question.ThumbnailImageUrl);
             messageBuilder.AddEmbed(qotdEmbed);
 
+            SendOperation.EnterStageBeforeMessage("fetch channel");
             DiscordChannel qotdChannel = await d.GetQotdChannelAsync();
 
             // Send the message
             DiscordMessage sentMessage = null!;
+            SendOperation.EnterStageBeforeMessage("send message");
             await Core.Helpers.General.RetryOnRateLimitAsync(async () => sentMessage = await qotdChannel.SendMessageAsync(messageBuilder), 
                 "QotdSender.SendQotdPresetAsync SendMessageAsync");
+
+            SendOperation.EnterStage("save sent question");
             using (AppDbContext dbContext = new())
             {
                 // Update the question and config in the database
@@ -265,6 +282,7 @@ namespace OpenQotd.Core.QotdSending.Sender
             // Warn if this was the last question available and the config allows it
             if (acceptedQuestionsCount == 0 && d.config.EnableQotdLastAvailableWarn)
             {
+                SendOperation.EnterStage("send last question warning");
                 DiscordMessageBuilder lastQuestionWarning = new();
 
                 int presetsSent;
@@ -351,6 +369,7 @@ namespace OpenQotd.Core.QotdSending.Sender
             if (d.previousLastSentTimestamp is null && d.latestAvailableNotice.Date >= DateTime.UtcNow.AddDays(-2) || // not sent a qotd yet? send if notice is less than 2 days old
                 d.previousLastSentTimestamp is not null && d.latestAvailableNotice.Date > d.previousLastSentTimestamp.Value && d.latestAvailableNotice.Date >= DateTime.UtcNow.AddDays(-7)) // sent a qotd? send if notice is before the day the last qotd was sent if it is less than 7 days old
             {
+                SendOperation.EnterStage("send notice");
                 await SendNotice(await d.GetQotdChannelAsync(), d.latestAvailableNotice);
             }
         }

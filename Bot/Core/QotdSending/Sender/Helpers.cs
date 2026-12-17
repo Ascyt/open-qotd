@@ -131,6 +131,7 @@ namespace OpenQotd.Core.QotdSending.Sender
                 DiscordMessage? oldSentMessage = null;
                 if (d.config.LastQotdMessageId != null)
                 {
+                    SendOperation.EnterStage("fetch previous message");
                     try
                     {
                         oldSentMessage = await qotdChannel.GetMessageAsync(d.config.LastQotdMessageId.Value);
@@ -143,10 +144,12 @@ namespace OpenQotd.Core.QotdSending.Sender
 
                 if (oldSentMessage is not null)
                 {
+                    SendOperation.EnterStage("unpin previous message");
                     await Core.Helpers.General.RetryOnRateLimitAsync(() => oldSentMessage.UnpinAsync(), "QotdSenderHelper.PinMessageIfEnabled UnpinAsync");
                 }
             }
 
+            SendOperation.EnterStage("pin message");
             await Core.Helpers.General.RetryOnRateLimitAsync(() => sentMessage.PinAsync(), "QotdSenderHelper.PinMessageIfEnabled PinAsync");
         }
 
@@ -155,6 +158,7 @@ namespace OpenQotd.Core.QotdSending.Sender
             if (!d.config.EnableQotdCreateThread)
                 return;
 
+            SendOperation.EnterStage("create thread");
             await Core.Helpers.General.RetryOnRateLimitAsync(() => sentMessage.CreateThreadAsync(
                 $"{d.QotdShorthand}{(sentQuestionsCount is null ? "" : $" #{sentQuestionsCount}")} Discussion ({DateTime.UtcNow:yyyy-MM-dd})", 
                 DiscordAutoArchiveDuration.Day, reason: $"Automatic {d.QotdShorthand} thread"), "QotdSenderHelper.CreateThreadIfEnabled CreateThreadAsync");

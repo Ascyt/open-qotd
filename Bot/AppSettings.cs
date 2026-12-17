@@ -44,6 +44,29 @@
         public int QotdSendingMaxDegreeOfParallelism { get; set; } = 10;
 
         /// <summary>
+        /// The maximum time to wait for a single QOTD to be sent, so that a stuck one doesn't hold up all others.
+        /// </summary>
+        public int QotdSendingTimeoutMs { get; set; } = 2 * 60 * 1000;
+
+        /// <summary>
+        /// Exits the bot if QOTD sending makes no progress for this long, relying on Docker to restart it.
+        /// </summary>
+        /// <remarks>
+        /// Must be noticeably longer than <see cref="QotdSendingTimeoutMs"/>.
+        /// </remarks>
+        public int QotdSendingWatchdogTimeoutMs { get; set; } = 10 * 60 * 1000;
+
+        /// <summary>
+        /// Whether the bot should exit once per day at <see cref="DailyRestartTimeUtc"/>, relying on Docker to restart it.
+        /// </summary>
+        public bool EnableDailyRestart { get; set; } = true;
+
+        /// <summary>
+        /// The time of day (UTC) of the daily restart.
+        /// </summary>
+        public TimeOnly DailyRestartTimeUtc { get; set; } = new(0, 17);
+
+        /// <summary>
         /// The maximum amount of configs (profiles) a guild can have. Does not add a database constraint.
         /// </summary>
         public int ConfigsPerGuildMaxAmount { get; set; } = 64;

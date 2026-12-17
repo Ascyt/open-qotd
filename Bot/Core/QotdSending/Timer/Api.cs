@@ -46,6 +46,16 @@ namespace OpenQotd.Core.QotdSending.Timer
         private static readonly Lock _cacheLock = new();
 
         /// <summary>
+        /// How long to wait before retrying a send that timed out before it was recorded as sent.
+        /// </summary>
+        /// <remarks>
+        /// Prevents a config that keeps getting stuck from holding up every single cycle.
+        /// </remarks>
+        private static readonly TimeSpan _timedOutRetryDelay = TimeSpan.FromMinutes(10);
+
+        private static Watchdog? _watchdog;
+
+        /// <summary>
         /// If the given config exists and is enabled for automatic QOTD sending, returns its next send time. Otherwise, returns null.
         /// </summary>
         public static async Task<DateTime?> GetConfigNextSendTime(int configId)
@@ -264,6 +274,7 @@ namespace OpenQotd.Core.QotdSending.Timer
             await Parallel.ForEachAsync(configs, options, async (config, ct) =>
             {
                 await SendNextQotdIgnoreExceptionsRecacheIfNecessary(config, latestAvailableNotice);
+                _watchdog?.ReportProgress(); // Large batches can take longer than the watchdog's timeout
             });
 
             await Console.Out.WriteLineAsync($"[{DateTime.UtcNow:O}] Sent {configs.Length}");
@@ -277,7 +288,23 @@ namespace OpenQotd.Core.QotdSending.Timer
             bool shouldRecache = true;
             try
             {
-                await Helpers.General.RetryOnRateLimitAsync(async () => shouldRecache = await Sender.Api.FetchGuildAndSendNextQotdAsync(config, latestAvailableNotice));
+                bool wasGuildFound = true;
+                await SendOperation.RunAsync(
+                    () => Helpers.General.RetryOnRateLimitAsync(async () => wasGuildFound = await Sender.Api.FetchGuildAndSendNextQotdAsync(config, latestAvailableNotice)),
+                    TimeSpan.FromMilliseconds(Program.AppSettings.QotdSendingTimeoutMs),
+                    $"config {config.Id} (guild {config.GuildId})");
+                shouldRecache = wasGuildFound;
+            }
+            catch (SendTimedOutException ex)
+            {
+                Console.WriteLine($"[{DateTime.UtcNow:O}] Error sending QOTD for config {config.Id} (guild {config.GuildId}): {ex.Message}");
+
+                if (!ex.IsLastSentRecorded)
+                {
+                    // Still due, so recaching it right away would cause it to be retried immediately
+                    shouldRecache = false;
+                    _ = RecacheAfterDelayAsync(config.Id, _timedOutRetryDelay);
+                }
             }
             catch (QotdChannelNotFoundException)
             {
@@ -297,6 +324,12 @@ namespace OpenQotd.Core.QotdSending.Timer
             }
         }
 
+        private static async Task RecacheAfterDelayAsync(int configId, TimeSpan delay)
+        {
+            await Task.Delay(delay);
+            ConfigIdsToRecache.Add(configId);
+        }
+
         /// <summary>
         /// Continuously filters by available QOTDs to send every <see cref="AppSettings.QotdSendingFetchLoopDelayMs"/> milliseconds.
         /// </summary>
@@ -306,10 +339,24 @@ namespace OpenQotd.Core.QotdSending.Timer
         public static async Task FetchLoopAsync(CancellationToken ct)
         {
             Console.WriteLine("Started fetch loop.");
+            _watchdog = Watchdog.Start(TimeSpan.FromMilliseconds(Program.AppSettings.QotdSendingWatchdogTimeoutMs), ct);
+
+            DateTime? restartTime = Program.AppSettings.EnableDailyRestart
+                ? DailyRestart.GetNextRestartTime(DateTime.UtcNow, Program.AppSettings.DailyRestartTimeUtc)
+                : null;
+            if (restartTime is not null)
+                Console.WriteLine($"Next daily restart: {restartTime:O}");
+
             while (true)
             {
                 try
                 {
+                    _watchdog.ReportProgress();
+
+                    // Checked between cycles, so that a restart never interrupts a batch
+                    if (DateTime.UtcNow >= restartTime)
+                        await DailyRestart.RestartAsync();
+
                     await Task.Delay(Program.AppSettings.QotdSendingFetchLoopDelayMs, ct);
 
                     await RecacheOrRemoveRequiredElements();
